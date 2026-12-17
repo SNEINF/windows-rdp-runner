@@ -3,6 +3,11 @@ name: Windows RDP with Tailscale
 
 on:
   workflow_dispatch:
+    inputs:
+      rdp_password:
+        description: 'Enter your Windows RDP password'
+        required: true
+        type: string
 
 jobs:
   windows-rdp:
@@ -11,11 +16,11 @@ jobs:
 
     env:
       RDP_USER: runneradmin
-      RDP_PASS: ${{ secrets.RDP_PASSWORD }}
+      RDP_PASS: ${{ inputs.rdp_password }}
       TAILSCALE_AUTH_TOKEN: ${{ secrets.TAILSCALE_AUTH_TOKEN }}
 
     steps:
-      - name: Validate Secrets
+      - name: Validate Settings
         shell: powershell
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_TOKEN)) {
@@ -23,10 +28,10 @@ jobs:
           }
 
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASS)) {
-            throw "RDP_PASSWORD secret is missing."
+            throw "RDP password is required."
           }
 
-      - name: Download and Install Tailscale
+      - name: Install Tailscale
         shell: powershell
         run: |
           Invoke-WebRequest `
@@ -38,7 +43,7 @@ jobs:
 
           Start-Sleep -Seconds 15
 
-      - name: Connect to Tailscale
+      - name: Connect Tailscale
         shell: powershell
         run: |
           $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
@@ -51,7 +56,7 @@ jobs:
             throw "Tailscale connection failed."
           }
 
-      - name: Enable Remote Desktop
+      - name: Configure Remote Desktop
         shell: powershell
         run: |
           Set-ItemProperty `
@@ -81,28 +86,20 @@ jobs:
             throw "Could not retrieve Tailscale IP."
           }
 
-          Write-Host "=================================="
+          Write-Host "================================"
           Write-Host "Windows RDP is ready"
-          Write-Host "Tailscale IP: $ip"
+          Write-Host "IP: $ip"
           Write-Host "Username: $env:RDP_USER"
           Write-Host "Port: 3389"
-          Write-Host "Password: Use your RDP_PASSWORD secret"
-          Write-Host "=================================="
-
-          & $tailscale status
+          Write-Host "Password: The password you entered"
+          Write-Host "================================"
 
       - name: Keep Session Alive
         shell: powershell
         run: |
           $endTime = (Get-Date).AddHours(5.5)
-          $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
 
           while ((Get-Date) -lt $endTime) {
             Write-Host "RDP session active: $(Get-Date)"
-
-            & $tailscale status
-
             Start-Sleep -Seconds 300
           }
-
-          Write-Host "Session ended."
