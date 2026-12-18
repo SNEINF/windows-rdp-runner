@@ -1,5 +1,5 @@
 
-name: Windows RDP with Tailscale Arabic
+name: Windows RDP ARM64 Arabic Dark
 
 on:
   workflow_dispatch:
@@ -18,6 +18,8 @@ jobs:
       - name: Validate Settings
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
+
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_TOKEN)) {
             throw "TAILSCALE_AUTH_TOKEN is missing."
           }
@@ -26,45 +28,89 @@ jobs:
             throw "RDP_PASSWORD is missing."
           }
 
-      - name: Install Tailscale
+      - name: Install Tailscale ARM64
         shell: powershell
         run: |
-          Invoke-WebRequest `
-            "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
-            -OutFile "$env:TEMP\tailscale-setup.exe"
+          $ErrorActionPreference = "Stop"
 
-          Start-Process "$env:TEMP\tailscale-setup.exe" `
-            -ArgumentList "/install /quiet" -Wait
+          $index = Invoke-WebRequest `
+            "https://pkgs.tailscale.com/stable/" `
+            -UseBasicParsing
 
-          Start-Sleep -Seconds 15
+          $matches = [regex]::Matches(
+            $index.Content,
+            'tailscale-setup-(\d+(?:\.\d+)+)-arm64\.msi'
+          )
 
-      - name: Enable Persistent Tailscale Service
-        shell: powershell
-        run: |
-          $service = Get-Service -Name Tailscale
+          $packages = foreach ($match in $matches) {
+            [PSCustomObject]@{
+              Version = [version]$match.Groups[1].Value
+              File = $match.Value
+            }
+          }
 
-          Set-Service -Name Tailscale -StartupType Automatic
+          $package = $packages |
+            Sort-Object Version -Descending |
+            Select-Object -First 1
+
+          if (-not $package) {
+            throw "ARM64 Tailscale MSI not found."
+          }
+
+          $url = "https://pkgs.tailscale.com/stable/$($package.File)"
+          $installer = "$env:TEMP\tailscale-arm64.msi"
+
+          Write-Host "Downloading Tailscale ARM64 $($package.Version)"
+
+          Invoke-WebRequest $url -OutFile $installer
+
+          $process = Start-Process msiexec.exe `
+            -ArgumentList "/i `"$installer`" /qn /norestart" `
+            -Wait -PassThru
+
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "Tailscale installation failed: $($process.ExitCode)"
+          }
+
+          Start-Sleep -Seconds 10
+
+          $service = Get-Service Tailscale -ErrorAction Stop
+
+          Set-Service Tailscale -StartupType Automatic
 
           if ($service.Status -ne "Running") {
-            Start-Service -Name Tailscale
+            Start-Service Tailscale
           }
+
+          Write-Host "Tailscale ARM64 installed."
+
+      - name: Connect Tailscale
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
 
           $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
 
+          if (!(Test-Path $tailscale)) {
+            throw "Tailscale executable not found."
+          }
+
           & $tailscale up `
             --auth-key="$env:TAILSCALE_AUTH_TOKEN" `
-            --hostname="windows-rdp-${{ github.run_id }}" `
+            --hostname="windows-arm64-${{ github.run_id }}" `
             --unattended
 
           if ($LASTEXITCODE -ne 0) {
             throw "Tailscale connection failed."
           }
 
-          Write-Host "Tailscale unattended mode enabled."
+          Write-Host "Tailscale connected."
 
       - name: Configure Remote Desktop
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
+
           Set-ItemProperty `
             -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" `
             -Name "fDenyTSConnections" -Value 0
@@ -81,6 +127,62 @@ jobs:
           Set-LocalUser -Name $env:RDP_USER -Password $securePassword
 
           Write-Host "RDP configured."
+
+      - name: Disable Edge Background Services
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+
+          $services = @(
+            "edgeupdate",
+            "edgeupdatem",
+            "MicrosoftEdgeElevationService"
+          )
+
+          foreach ($service in $services) {
+            Write-Host "Processing $service"
+
+            sc.exe stop $service
+
+            sc.exe config $service start= disabled
+          }
+
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+
+          New-Item -Path $policy -Force | Out-Null
+
+          New-ItemProperty -Path $policy `
+            -Name "BackgroundModeEnabled" `
+            -PropertyType DWord -Value 0 -Force | Out-Null
+
+          New-ItemProperty -Path $policy `
+            -Name "StartupBoostEnabled" `
+            -PropertyType DWord -Value 0 -Force | Out-Null
+
+          Write-Host "Edge background services configured."
+
+      - name: Enable Windows Dark Mode
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $theme = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+          New-Item -Path $theme -Force | Out-Null
+
+          Set-ItemProperty $theme AppsUseLightTheme 0
+          Set-ItemProperty $theme SystemUsesLightTheme 0
+          Set-ItemProperty $theme EnableTransparency 0
+
+          $colors = "HKCU:\Control Panel\Colors"
+
+          Set-ItemProperty $colors Background "0 0 0"
+
+          $desktop = "HKCU:\Control Panel\Desktop"
+
+          Set-ItemProperty $desktop Wallpaper ""
+
+          Write-Host "Dark mode enabled."
 
       - name: Install Arabic Language
         shell: powershell
@@ -101,9 +203,11 @@ jobs:
 
           Write-Host "Arabic language configured."
 
-      - name: Verify Tailscale
+      - name: Verify System
         shell: powershell
         run: |
+          $ErrorActionPreference = "Stop"
+
           $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
 
           $ip = (& $tailscale ip -4).Trim()
@@ -112,16 +216,24 @@ jobs:
             throw "Tailscale IP unavailable."
           }
 
-          Get-Service Tailscale
-
           Write-Host "================================"
-          Write-Host "Windows RDP Ready"
+          Write-Host "Windows 11 ARM64 RDP READY"
+          Write-Host "Architecture: ARM64"
           Write-Host "IP: $ip"
           Write-Host "Username: $env:RDP_USER"
           Write-Host "Port: 3389"
           Write-Host "Language: Arabic"
-          Write-Host "Tailscale: Unattended"
+          Write-Host "Theme: Dark"
+          Write-Host "Tailscale: Connected"
           Write-Host "================================"
+
+          Get-Service Tailscale
+
+          Get-CimInstance Win32_OperatingSystem |
+            Select-Object Caption, OSArchitecture
+
+          Get-CimInstance Win32_Processor |
+            Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
 
       - name: Keep Session Alive
         shell: powershell
@@ -129,7 +241,6 @@ jobs:
           $endTime = (Get-Date).AddHours(5.5)
 
           while ((Get-Date) -lt $endTime) {
-            Write-Host "RDP and Tailscale active: $(Get-Date)"
-
+            Write-Host "ARM64 RDP active: $(Get-Date)"
             Start-Sleep -Seconds 300
           }
