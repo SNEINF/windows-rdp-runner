@@ -1,22 +1,17 @@
 
-name: Windows RDP with Tailscale
+name: Windows RDP with Tailscale Arabic
 
 on:
   workflow_dispatch:
-    inputs:
-      rdp_password:
-        description: 'Enter your Windows RDP password'
-        required: true
-        type: string
 
 jobs:
   windows-rdp:
-    runs-on: windows-latest
+    runs-on: windows-11-arm
     timeout-minutes: 360
 
     env:
       RDP_USER: runneradmin
-      RDP_PASS: ${{ inputs.rdp_password }}
+      RDP_PASS: ${{ secrets.RDP_PASSWORD }}
       TAILSCALE_AUTH_TOKEN: ${{ secrets.TAILSCALE_AUTH_TOKEN }}
 
     steps:
@@ -24,18 +19,18 @@ jobs:
         shell: powershell
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_TOKEN)) {
-            throw "TAILSCALE_AUTH_TOKEN secret is missing."
+            throw "TAILSCALE_AUTH_TOKEN is missing."
           }
 
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASS)) {
-            throw "RDP password is required."
+            throw "RDP_PASSWORD is missing."
           }
 
       - name: Install Tailscale
         shell: powershell
         run: |
           Invoke-WebRequest `
-            "https://pkgs.tailscale.com/stable/tailscale-setup-1.62.0.exe" `
+            "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
             -OutFile "$env:TEMP\tailscale-setup.exe"
 
           Start-Process "$env:TEMP\tailscale-setup.exe" `
@@ -43,18 +38,29 @@ jobs:
 
           Start-Sleep -Seconds 15
 
-      - name: Connect Tailscale
+      - name: Enable Persistent Tailscale Service
         shell: powershell
         run: |
+          $service = Get-Service -Name Tailscale
+
+          Set-Service -Name Tailscale -StartupType Automatic
+
+          if ($service.Status -ne "Running") {
+            Start-Service -Name Tailscale
+          }
+
           $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
 
           & $tailscale up `
             --auth-key="$env:TAILSCALE_AUTH_TOKEN" `
-            --hostname="windows-rdp-${{ github.run_id }}"
+            --hostname="windows-rdp-${{ github.run_id }}" `
+            --unattended
 
           if ($LASTEXITCODE -ne 0) {
             throw "Tailscale connection failed."
           }
+
+          Write-Host "Tailscale unattended mode enabled."
 
       - name: Configure Remote Desktop
         shell: powershell
@@ -74,24 +80,47 @@ jobs:
 
           Set-LocalUser -Name $env:RDP_USER -Password $securePassword
 
-          Write-Host "Remote Desktop enabled."
+          Write-Host "RDP configured."
 
-      - name: Display Connection Information
+      - name: Install Arabic Language
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Install-Language -Language ar-SA -CopyToSettings
+
+          Set-WinUILanguageOverride -Language ar-SA
+
+          $languages = New-WinUserLanguageList ar-SA
+          $languages.Add("ar-IQ")
+
+          Set-WinUserLanguageList $languages -Force
+
+          Set-Culture ar-IQ
+          Set-WinSystemLocale ar-IQ
+
+          Write-Host "Arabic language configured."
+
+      - name: Verify Tailscale
         shell: powershell
         run: |
           $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
+
           $ip = (& $tailscale ip -4).Trim()
 
           if (-not $ip) {
-            throw "Could not retrieve Tailscale IP."
+            throw "Tailscale IP unavailable."
           }
 
+          Get-Service Tailscale
+
           Write-Host "================================"
-          Write-Host "Windows RDP is ready"
+          Write-Host "Windows RDP Ready"
           Write-Host "IP: $ip"
           Write-Host "Username: $env:RDP_USER"
           Write-Host "Port: 3389"
-          Write-Host "Password: The password you entered"
+          Write-Host "Language: Arabic"
+          Write-Host "Tailscale: Unattended"
           Write-Host "================================"
 
       - name: Keep Session Alive
@@ -100,6 +129,7 @@ jobs:
           $endTime = (Get-Date).AddHours(5.5)
 
           while ((Get-Date) -lt $endTime) {
-            Write-Host "RDP session active: $(Get-Date)"
+            Write-Host "RDP and Tailscale active: $(Get-Date)"
+
             Start-Sleep -Seconds 300
           }
